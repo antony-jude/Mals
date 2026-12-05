@@ -2,6 +2,7 @@ package com.mals.assistant
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.text.InputType
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,6 +59,12 @@ class MainActivity : Activity() {
         button("Tap to talk") { listen() }; orb.setOnClickListener { listen() }; orb.contentDescription="Tap Mals to talk"
         button("Enable floating orb") { if(!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName"))) else if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),2) } else startOrb() }
         button("Hide floating orb") { stopService(Intent(this,OrbService::class.java)) }
+        button("Offline & lock-screen settings") { showOfflineSettings() }
+        button("Flashlight permission") {
+            if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(Manifest.permission.CAMERA),3)
+            else reply("Flashlight permission is ready.")
+        }
         button("AI & privacy settings") { showAISettings() }
         button("Conversation history") { showHistory() }
         button("New conversation") { clearChat(); reply("New conversation started.") }
@@ -73,11 +80,38 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent:Intent){ super.onNewIntent(intent); setIntent(intent); if(intent.getBooleanExtra("talk",false)){ intent.removeExtra("talk"); orb.post { listen() } } }
     override fun onStart(){super.onStart(); if(intent.getBooleanExtra("talk",false)){autoTalk=true; intent.removeExtra("talk")}}
     private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
-    private fun reply(s:String){ output.text=s; orb.state="idle"; if(ready && speakReplies) tts?.speak(s.take(3500),TextToSpeech.QUEUE_FLUSH,null,"mals") }
+    private fun reply(s:String){
+        output.text=s; orb.state="idle"
+        if(ready && speakReplies) {
+            if(offlineSpeech()) {
+                val voices=tts?.voices.orEmpty().filter { !it.isNetworkConnectionRequired && it.locale.language=="en" }
+                val selected=voices.firstOrNull { it.name.contains("female",true) } ?: voices.firstOrNull()
+                if(selected==null || tts?.setVoice(selected)!=TextToSpeech.SUCCESS)return
+            }
+            tts?.speak(s.take(3500),TextToSpeech.QUEUE_FLUSH,null,"mals")
+        }
+    }
+    private fun offlineSpeech() = settings.getBoolean("offlineSpeech",true) || settings.getString("mode","Hybrid")=="Local only"
+    private fun showOfflineSettings() {
+        val options=arrayOf("Use on-device speech only","Enable public lock-screen controls")
+        val checked=booleanArrayOf(settings.getBoolean("offlineSpeech",true),settings.getBoolean("lockControls",false))
+        AlertDialog.Builder(this).setTitle("Offline & lock-screen")
+            .setMultiChoiceItems(options,checked) { _, which, value -> checked[which]=value }
+            .setPositiveButton("Save") { _,_ ->
+                settings.edit().putBoolean("offlineSpeech",checked[0]).putBoolean("lockControls",checked[1]).apply()
+                stopService(Intent(this,OrbService::class.java))
+                reply("Saved. Enable floating orb again to refresh its notification. Lock-screen controls never expose private notes or chat.")
+            }.setNegativeButton("Cancel",null).show()
+    }
     private fun listen(){
+        if(getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+        val offline=offlineSpeech()
+        if(offline && (Build.VERSION.SDK_INT<31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this))) {
+            output.text="Offline speech is unavailable. Type a command or install an on-device speech model."; return
+        }
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),1); return }
-        if(!SpeechRecognizer.isRecognitionAvailable(this)){ reply("Speech recognition isn't available. You can type instead."); return }
-        tts?.stop(); recognizer?.destroy(); recognizer=SpeechRecognizer.createSpeechRecognizer(this)
+        if(!offline && !SpeechRecognizer.isRecognitionAvailable(this)){ reply("Speech recognition isn't available. You can type instead."); return }
+        tts?.stop(); recognizer?.destroy(); recognizer=try { if(offline && Build.VERSION.SDK_INT>=31) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this) } catch(_:Exception) { output.text="Speech is unavailable; type instead."; return }
         recognizer?.setRecognitionListener(object:RecognitionListener {
             override fun onReadyForSpeech(p:Bundle?) { orb.state="listening"; output.text="Listening…" }
             override fun onBeginningOfSpeech(){}; override fun onRmsChanged(r:Float){}; override fun onBufferReceived(b:ByteArray?){}; override fun onEndOfSpeech(){orb.state="thinking"}; override fun onError(e:Int){orb.state="idle"; output.text="I couldn't hear that. Try again or type."}; override fun onResults(b:Bundle?){ val s=b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull(); if(s!=null)command(s) else reply("Try again?") }; override fun onPartialResults(b:Bundle?){}; override fun onEvent(e:Int,b:Bundle?){}
@@ -86,10 +120,13 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults); if(requestCode==1 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) listen(); if(requestCode==2 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) startOrb() }
     private fun command(raw:String){
+        if(getSystemService(KeyguardManager::class.java).isDeviceLocked) return
         if (busy) { output.text="I'm still working on your last question."; return }
         val input = raw.trim().replace(Regex("^(hey\\s+)?mals[,:]?\\s+", RegexOption.IGNORE_CASE), "")
         if (input.isBlank()) return
         orb.state="thinking"; val q=input.lowercase(Locale.ROOT).trim().trimEnd('?','!','.')
+        val deviceAnswer=OfflineControls.execute(this,q)
+        if(deviceAnswer!=null){ reply(deviceAnswer); return }
         when {
             q.startsWith("remember ") -> { val old=prefs.getString("notes","").orEmpty(); val note=input.substring(9).trim().take(1000); prefs.edit().putString("notes",(old+"\n"+note).trim().takeLast(12000)).apply(); reply("I'll keep that in my local notes.") }
             q=="what do you remember" || q=="my notes" -> reply(prefs.getString("notes","").orEmpty().ifBlank { "I haven't saved any notes yet." })

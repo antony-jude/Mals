@@ -17,8 +17,13 @@ class OrbService : Service() {
         nm.createNotificationChannel(NotificationChannel("mals", "Mals floating companion", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 1, Intent(this,MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this,2,Intent(this,OrbService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val note = Notification.Builder(this,"mals").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Mals is here").setContentText("Tap the orb to talk, or stop it here.").setContentIntent(open).addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).build()).setOngoing(true).build()
-        startForeground(1,note)
+        val lockEnabled=getSharedPreferences("ai_settings",MODE_PRIVATE).getBoolean("lockControls",false)
+        val lock=PendingIntent.getActivity(this,3,Intent(this,LockActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = Notification.Builder(this,"mals").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Mals is here").setContentText("Tap the orb to talk, or stop it here.").setContentIntent(open).addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Stop",stop).build()).setOngoing(true).setVisibility(if(lockEnabled) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
+        if(lockEnabled) {
+            builder.setContentIntent(lock).addAction(Notification.Action.Builder(android.R.drawable.ic_dialog_info,"Lock controls",lock).build())
+        }
+        startForeground(1,builder.build())
         if(orb == null) {
             wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val size = (100 * resources.displayMetrics.density).toInt()

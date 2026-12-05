@@ -1,4 +1,4 @@
-# Mals 2.0 — Hybrid Intelligence
+# Mals 2.0.1 — Hybrid + Offline Controls
 
 A JARVIS-inspired Android companion for Android 15, with a floating animated orb, voice interaction and local phone commands.
 
@@ -28,3 +28,6 @@ Java 17 / Gradle 8.9 / Android SDK 35. Run gradle :app:assembleDebug or use GitH
 
 ## Roadmap
 2.1 browser companion and secure user-owned hub; 2.2 explicit device pairing and sync; later opt-in proactive actions and consent-based custom voice.
+
+## Offline and lock-screen mode (2.0.1)
+Offline speech defaults to Android on-device recognition; a supported downloaded speech model is required. Typed local commands work with no internet. Local-only mode disables cloud chat. Offline TTS requires an installed offline English voice. New commands: charging, flashlight on/off (grant camera permission while unlocked), volume up/down. To enable lock controls, open Offline & lock-screen settings, opt in, save, and enable the floating orb again. Tap the Mals lock-screen notification or its Lock controls action if Android permits. The separate screen supports only time/date/battery/charging/flashlight and never accesses private chat, notes, credentials or app launching. Android may require unlocking to open notifications depending on device settings. No always-listening microphone or screen-lock bypass. Test on Moto G45; lock-screen behavior varies by OEM and notification configuration. Disable lock controls to revoke access; stop the orb to remove its notification.
