@@ -1,17 +1,30 @@
-# Mals
-JARVIS-inspired Android companion with a floating animated holographic orb and voice automation.
+# Mals 2.0 — Hybrid Intelligence
 
-## Prototype v0.1.0
-- Draggable, user-enabled overlay with foreground notification and Stop action.
-- Tap-to-talk or type commands; local command router and Android text-to-speech.
-- Open apps, battery, time/date, timer, local notes and NetSwitch launching.
-- No always-on microphone, no root, no API keys or remote LLM yet.
-- Female voice preferred when identified by installed TTS engine; voice availability varies.
+A JARVIS-inspired Android companion for Android 15, with a floating animated orb, voice interaction and local phone commands.
 
-## Install
-Open Actions > Build Mals APK > successful run > Mals-debug-APK. Extract the ZIP and install app-debug.apk. Allow installation from your chosen file manager if prompted. Open Mals, grant microphone permission when requested and enable display over other apps in settings. Return and tap Enable floating orb again. Stop from app or foreground notification.
+## What's new
+- Configurable Groq, Gemini and OpenAI chat APIs.
+- Hybrid routes ordinary prompts to Groq first; longer or analytical prompts prefer Gemini. Only configured providers are eligible. OpenAI is third in the order. Explicit provider mode and Local only are available.
+- Cross-provider failover is OFF by default; opt in if you agree to sharing prompts with multiple providers and possible charges. No LLM-generated text is executed as a device command.
+- Recent conversation context (up to 12 previous messages), session-only by default. Optional on-device history persistence, history viewer, new conversation and clear controls.
+- Provider API keys encrypted at rest using Android Keystore AES-GCM; not in source or APK. Use personal restricted API keys and provider usage limits. This is a personal-client implementation; production distribution should use an authenticated backend rather than embedding developer keys.
+- Default Android TTS with female voice preference where available. Friend voice cloning explicitly deferred.
 
-Target: stock Android 15 / Moto G45 5G. Physical device testing pending. Commands include "open WhatsApp", "battery", "timer 5", "remember my exam is Monday", "what do you remember", and "open NetSwitch". Network mode selection remains manual within NetSwitch. Speech recognition may use the installed speech provider's network service. Notes are local and can be cleared.
+## Set up
+1. Download the debug APK artifact from the successful GitHub Actions run. Extract the ZIP.
+2. Install and open Mals. If Android rejects an update due to a different CI-generated debug signing key, uninstall the old build first (this deletes its local data).
+3. Open AI & privacy settings. Add your own provider API key and model ID from the provider dashboard. Groq defaults to openai/gpt-oss-20b; Gemini and OpenAI require selecting an available model ID from your account. Model availability and charges vary.
+4. Select Hybrid, a single provider, or Local only. Enable cross-provider fallback only if desired. Save.
+5. Tap to talk or type. Try "Explain recursion with an example" or "Remember my exam is Monday" (the latter stays local).
+6. Enable the floating orb after granting display-over-other-apps and notification permissions.
+
+Keys: https://console.groq.com/keys | https://aistudio.google.com/apikey | https://platform.openai.com/api-keys
+
+## Privacy and limits
+Cloud chat sends the prompt and recent chat turns to the selected provider. Local notes are not automatically included. Saved chat history is in private app storage, not end-to-end encrypted. Clear local conversation history does not remove provider-side records. Android's speech recognition provider may use its network service. No background microphone, no root, no accessibility automation. NetSwitch launch does not change network mode by itself. The app does not have web search, remote device control, shared device sync or desktop companion yet.
 
 ## Build
-Java 17, Android SDK 35, Gradle 8.9; run `gradle :app:assembleDebug`. CI builds debug APKs. Never commit secrets.
+Java 17 / Gradle 8.9 / Android SDK 35. Run gradle :app:assembleDebug or use GitHub Actions. Device and live API testing require the user's phone and provider keys.
+
+## Roadmap
+2.1 browser companion and secure user-owned hub; 2.2 explicit device pairing and sync; later opt-in proactive actions and consent-based custom voice.

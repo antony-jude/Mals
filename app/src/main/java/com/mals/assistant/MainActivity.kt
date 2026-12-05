@@ -1,6 +1,11 @@
 package com.mals.assistant
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.text.InputType
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
 import android.provider.AlarmClock
 import android.content.*
 import android.content.pm.PackageManager
@@ -25,12 +30,27 @@ class MainActivity : Activity() {
     private var ready=false
     private val prefs by lazy { getSharedPreferences("memory",MODE_PRIVATE) }
     private var autoTalk=false
+    private val engine by lazy { HybridEngine(this) }
+    private val worker = Executors.newSingleThreadExecutor()
+    private val history = mutableListOf<ChatTurn>()
+    private var busy = false
+    private var generation = 0
+    private lateinit var chatStatus: TextView
+    private val settings by lazy { getSharedPreferences("ai_settings", MODE_PRIVATE) }
+    private var saveHistory = false
+    private var speakReplies = true
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         val root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER_HORIZONTAL; setPadding(dp(22),dp(24),dp(22),dp(24)); setBackgroundColor(Color.rgb(7,15,30)) }
         fun text(s:String,sp:Float)=TextView(this).apply { text=s; textSize=sp; setTextColor(Color.WHITE); gravity=Gravity.CENTER }
         fun button(s:String,action:()->Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } },LinearLayout.LayoutParams(-1,-2)) }
-        root.addView(text("MALS",30f)); root.addView(text("Your pocket companion",14f))
+        root.addView(text("MALS 2.0",30f)); root.addView(text("Hybrid intelligence · Personal companion",14f))
+        saveHistory = settings.getBoolean("saveHistory", false)
+        speakReplies = settings.getBoolean("speakReplies", true)
+        if (saveHistory) restoreHistory()
+        chatStatus = text("Local mode", 12f)
+        root.addView(chatStatus)
+        updateChatStatus()
         orb=OrbView(this); root.addView(orb,LinearLayout.LayoutParams(dp(190),dp(190)))
         output=text("Hi! I'm Mals. Tap to talk or type a command.",17f); root.addView(output,LinearLayout.LayoutParams(-1,-2))
         entry=EditText(this).apply { hint="Talk to Mals…"; setSingleLine(true); setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY) }; root.addView(entry,LinearLayout.LayoutParams(-1,-2))
@@ -38,8 +58,11 @@ class MainActivity : Activity() {
         button("Tap to talk") { listen() }; orb.setOnClickListener { listen() }; orb.contentDescription="Tap Mals to talk"
         button("Enable floating orb") { if(!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName"))) else if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),2) } else startOrb() }
         button("Hide floating orb") { stopService(Intent(this,OrbService::class.java)) }
-        button("Forget saved memory") { prefs.edit().clear().apply(); reply("I've cleared my saved notes.") }
-        root.addView(text("Voice depends on your installed Android speech engine. No always-on recording.",12f))
+        button("AI & privacy settings") { showAISettings() }
+        button("Conversation history") { showHistory() }
+        button("New conversation") { clearChat(); reply("New conversation started.") }
+        button("Forget saved notes") { prefs.edit().clear().apply(); reply("I've cleared my saved notes.") }
+        root.addView(text("Phone commands stay local. Cloud chat uses your selected providers. Voice depends on your Android speech engine. No always-on recording.",12f))
         val scroll=ScrollView(this).apply { addView(root) }
         scroll.setOnApplyWindowInsetsListener { v, ins -> if(Build.VERSION.SDK_INT>=30){ val i=ins.getInsets(WindowInsets.Type.systemBars()); v.setPadding(i.left,i.top,i.right,i.bottom) }; ins }
         setContentView(scroll)
@@ -50,7 +73,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent:Intent){ super.onNewIntent(intent); setIntent(intent); if(intent.getBooleanExtra("talk",false)){ intent.removeExtra("talk"); orb.post { listen() } } }
     override fun onStart(){super.onStart(); if(intent.getBooleanExtra("talk",false)){autoTalk=true; intent.removeExtra("talk")}}
     private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
-    private fun reply(s:String){ output.text=s; orb.state="idle"; if(ready) tts?.speak(s,TextToSpeech.QUEUE_FLUSH,null,"mals") }
+    private fun reply(s:String){ output.text=s; orb.state="idle"; if(ready && speakReplies) tts?.speak(s.take(3500),TextToSpeech.QUEUE_FLUSH,null,"mals") }
     private fun listen(){
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),1); return }
         if(!SpeechRecognizer.isRecognitionAvailable(this)){ reply("Speech recognition isn't available. You can type instead."); return }
@@ -63,18 +86,132 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults); if(requestCode==1 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) listen(); if(requestCode==2 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED) startOrb() }
     private fun command(raw:String){
-        orb.state="thinking"; val q=raw.trim().lowercase(Locale.ROOT).removePrefix("hey mals ").removePrefix("mals, ").removePrefix("mals ")
+        if (busy) { output.text="I'm still working on your last question."; return }
+        val input = raw.trim().replace(Regex("^(hey\\s+)?mals[,:]?\\s+", RegexOption.IGNORE_CASE), "")
+        if (input.isBlank()) return
+        orb.state="thinking"; val q=input.lowercase(Locale.ROOT).trim().trimEnd('?','!','.')
         when {
-            q.startsWith("remember ") -> { val old=prefs.getString("notes","").orEmpty(); val note=q.removePrefix("remember ").take(1000); prefs.edit().putString("notes",(old+"\n"+note).trim().takeLast(12000)).apply(); reply("I'll keep that in my local notes.") }
-            q.contains("what do you remember") || q=="my notes" -> reply(prefs.getString("notes","").orEmpty().ifBlank { "I haven't saved any notes yet." })
+            q.startsWith("remember ") -> { val old=prefs.getString("notes","").orEmpty(); val note=input.substring(9).trim().take(1000); prefs.edit().putString("notes",(old+"\n"+note).trim().takeLast(12000)).apply(); reply("I'll keep that in my local notes.") }
+            q=="what do you remember" || q=="my notes" -> reply(prefs.getString("notes","").orEmpty().ifBlank { "I haven't saved any notes yet." })
             q.startsWith("open ") -> openApp(q.removePrefix("open ").trim().trimEnd('.','?'))
-            q.contains("battery") -> { val b=getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY); reply(if(b in 0..100) "Your battery is at $b percent." else "Battery level is unavailable.") }
-            q.contains("time") && !q.contains("timer") -> reply("It's ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}.")
-            q.contains("date") || q=="what day is it" -> reply("Today is ${DateFormat.getDateInstance(DateFormat.FULL).format(Date())}.")
-            q.contains("5g") || q.contains("4g") -> openApp("netswitch")
+            q in setOf("battery","battery percentage","what is my battery percentage","what\u0027s my battery percentage","what is my battery level","what\u0027s my battery level","check battery") -> { val b=getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY); reply(if(b in 0..100) "Your battery is at $b percent." else "Battery level is unavailable.") }
+            q in setOf("time","what time is it","what is the time","what\u0027s the time","current time") -> reply("It's ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}.")
+            q in setOf("date","what is the date","what\u0027s the date","what day is it","today\u0027s date") -> reply("Today is ${DateFormat.getDateInstance(DateFormat.FULL).format(Date())}.")
+            q in setOf("switch to 5g","switch to 4g","switch my network to 5g","switch my network to 4g","5g mode","4g mode") -> openApp("netswitch")
             q.startsWith("timer ") || q.startsWith("set timer ") -> { val minutes=Regex("\\d+").find(q)?.value?.toIntOrNull(); if(minutes==null || minutes !in 1..180) reply("Say timer followed by minutes, from one to 180.") else try{ startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH,minutes*60).putExtra(AlarmClock.EXTRA_MESSAGE,"Mals timer")); reply("Opening the clock for a $minutes minute timer.") }catch(_:Exception){reply("No compatible clock app found.")} }
             q=="hi" || q=="hello" || q=="hey" -> reply("Hey! Mals here. What can I do for you?")
-            else -> reply("I'm still learning! Try open YouTube, battery, time, timer 5, or remember something. Full AI conversation is not enabled in this version.")
+            else -> chat(input)
+        }
+    }
+    private fun updateChatStatus() {
+        val configured = engine.configured().map { it.label }
+        chatStatus.text = if (configured.isEmpty()) "Local mode · No AI provider configured"
+        else settings.getString("mode","Hybrid") + " · " + configured.joinToString(" / ")
+    }
+    private fun restoreHistory() {
+        try {
+            val data = JSONArray(settings.getString("history","[]"))
+            for(i in 0 until data.length()) {
+                val row = data.getJSONObject(i)
+                val role = row.getString("role")
+                if(role == "user" || role == "assistant") history.add(ChatTurn(role,row.getString("text").take(4000)))
+            }
+            while(history.size > 12) history.removeAt(0)
+        } catch(_: Exception) { history.clear() }
+    }
+    private fun persistHistory() {
+        if(!saveHistory) { settings.edit().remove("history").apply(); return }
+        val data = JSONArray()
+        history.forEach { data.put(JSONObject().put("role",it.role).put("text",it.text)) }
+        settings.edit().putString("history", data.toString()).apply()
+    }
+    private fun clearChat() {
+        generation++
+        busy = false
+        history.clear()
+        persistHistory()
+        updateChatStatus()
+    }
+    private fun showHistory() {
+        val body = history.joinToString("\n\n") { (if(it.role=="user") "You" else "Mals") + ": " + it.text }
+        AlertDialog.Builder(this).setTitle("Conversation history").setMessage(body.ifBlank { "No conversation yet." })
+            .setPositiveButton("Close",null).setNeutralButton("Clear") { _,_ -> clearChat(); reply("Conversation cleared.") }.show()
+    }
+    private fun showAISettings() {
+        if(busy) { output.text="Finish the current AI request before changing providers."; return }
+        val panel = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(8)) }
+        fun label(s:String) { panel.addView(TextView(this).apply { text=s; setPadding(0,dp(8),0,0) }) }
+        val modes = arrayOf("Hybrid","Groq","Gemini","OpenAI","Local only")
+        label("Provider mode")
+        val mode = Spinner(this)
+        mode.adapter = ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,modes)
+        mode.setSelection(modes.indexOf(settings.getString("mode","Hybrid")).coerceAtLeast(0))
+        panel.addView(mode)
+        label("Hybrid uses configured providers in order; complex requests prefer Gemini. Fallback may send the same conversation to another enabled provider and incur API charges.")
+        val fallback = CheckBox(this).apply { text="Allow cross-provider fallback"; isChecked=settings.getBoolean("fallback",false) }
+        panel.addView(fallback)
+        val keys=mutableMapOf<Provider,EditText>(); val models=mutableMapOf<Provider,EditText>()
+        val removes=mutableMapOf<Provider,CheckBox>()
+        for(p in Provider.values()) {
+            label(p.label + " API key")
+            val key=EditText(this).apply { setSingleLine(true); inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; hint=if(engine.hasKey(p)) "Key saved · leave blank to keep" else "Paste your own API key"; importantForAutofill=android.view.View.IMPORTANT_FOR_AUTOFILL_NO }
+            panel.addView(key); keys[p]=key
+            val remove=CheckBox(this).apply { text="Remove "+p.label+" key" }; panel.addView(remove); removes[p]=remove
+            val model=EditText(this).apply { setSingleLine(true); setText(engine.model(p)); hint="Model ID from provider console" }; panel.addView(model); models[p]=model
+        }
+        val keep=CheckBox(this).apply { text="Save conversation history on this device"; isChecked=saveHistory }; panel.addView(keep)
+        val voice=CheckBox(this).apply { text="Speak replies"; isChecked=speakReplies }; panel.addView(voice)
+        label("Keys are encrypted with Android Keystore. Chat prompts and recent turns are sent to the selected cloud provider. Local notes are never added automatically. Clearing local history does not delete provider-side records.")
+        val scroll=ScrollView(this).apply { addView(panel) }
+        val dialog=AlertDialog.Builder(this).setTitle("AI & privacy").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    for(p in Provider.values()) {
+                        val model=models.getValue(p).text.toString().trim()
+                        val key=keys.getValue(p).text.toString().trim()
+                        if((key.isNotBlank() || (engine.hasKey(p) && !removes.getValue(p).isChecked)) && !HybridEngine.validModel(model)) {
+                            models.getValue(p).error="Enter a valid model ID"; return@setOnClickListener
+                        }
+                    }
+                    for(p in Provider.values()) {
+                        val key=keys.getValue(p).text.toString().trim()
+                        val model=models.getValue(p).text.toString().trim()
+                        engine.save(p,model,key,removes.getValue(p).isChecked)
+                    }
+                    saveHistory=keep.isChecked; speakReplies=voice.isChecked
+                    settings.edit().putString("mode",mode.selectedItem.toString()).putBoolean("fallback",fallback.isChecked).putBoolean("saveHistory",saveHistory).putBoolean("speakReplies",speakReplies).apply()
+                    persistHistory(); updateChatStatus(); dialog.dismiss()
+                } catch(_:Exception) { Toast.makeText(this,"Could not save secure settings.",Toast.LENGTH_LONG).show() }
+            }
+        }
+        dialog.show()
+    }
+    private fun chat(input:String) {
+        val mode=settings.getString("mode","Hybrid") ?: "Hybrid"
+        val candidates=engine.route(mode,input,settings.getBoolean("fallback",false))
+        if(candidates.isEmpty()) { reply("Cloud chat is not configured. Open AI & privacy settings and add a provider key and model. Local commands still work."); return }
+        busy=true
+        val token=++generation
+        val turns=history.toList()+ChatTurn("user",input.take(4000))
+        orb.state="thinking"; output.text="Thinking…"; chatStatus.text="Connecting to "+candidates.first().label
+        worker.execute {
+            val result=engine.ask(candidates,turns)
+            runOnUiThread {
+                if(isFinishing || isDestroyed || token!=generation) return@runOnUiThread
+                busy=false
+                if(result.answer!=null) {
+                    history.add(ChatTurn("user",input.take(4000)))
+                    history.add(ChatTurn("assistant",result.answer.take(4000)))
+                    while(history.size>12) history.removeAt(0)
+                    persistHistory()
+                    chatStatus.text=result.provider+" · "+result.model
+                    reply(result.answer)
+                } else {
+                    updateChatStatus()
+                    reply(result.error ?: "The AI request failed.")
+                }
+            }
         }
     }
     private fun openApp(name:String){
@@ -88,5 +225,5 @@ class MainActivity : Activity() {
         try { reply("Opening ${match.loadLabel(packageManager)}."); startActivity(launch) } catch(_:Exception){reply("I couldn't open that app.")}
     }
     override fun onPause(){recognizer?.cancel(); orb.state="idle"; super.onPause()}
-    override fun onDestroy(){ recognizer?.destroy(); tts?.stop(); tts?.shutdown(); super.onDestroy() }
+    override fun onDestroy(){ generation++; worker.shutdownNow(); recognizer?.destroy(); tts?.stop(); tts?.shutdown(); super.onDestroy() }
 }
